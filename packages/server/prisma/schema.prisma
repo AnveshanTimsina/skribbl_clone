@@ -1,0 +1,150 @@
+// Durable relational data (SPEC §4). Hot game state lives in Redis, NOT here.
+// Postgres is written only at game end (checkpoint), never per draw/guess.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum OAuthProvider {
+  google
+  discord
+}
+
+enum GameStatus {
+  in_progress
+  completed
+  abandoned
+}
+
+// email/password_hash nullable -> supports OAuth-only AND guest-upgrade users
+// in one table. Guests are NEVER written here (only as null-user game_players).
+model User {
+  id           String   @id @default(uuid())
+  username     String   @unique
+  email        String?  @unique
+  passwordHash String?  @map("password_hash")
+  avatarConfig Json     @default("{}") @map("avatar_config")
+  isGuest      Boolean  @default(false) @map("is_guest")
+  createdAt    DateTime @default(now()) @map("created_at")
+
+  oauthAccounts    OAuthAccount[]
+  refreshTokens    RefreshToken[]
+  gamePlayers      GamePlayer[]
+  stats            PlayerStats?
+  userAchievements UserAchievement[]
+
+  @@map("users")
+}
+
+model OAuthAccount {
+  id                String        @id @default(uuid())
+  userId            String        @map("user_id")
+  provider          OAuthProvider
+  providerAccountId String        @map("provider_account_id")
+  createdAt         DateTime      @default(now()) @map("created_at")
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([provider, providerAccountId])
+  @@index([userId])
+  @@map("oauth_accounts")
+}
+
+model RefreshToken {
+  id        String   @id @default(uuid())
+  userId    String   @map("user_id")
+  tokenHash String   @map("token_hash")
+  expiresAt DateTime @map("expires_at")
+  revoked   Boolean  @default(false)
+  createdAt DateTime @default(now()) @map("created_at")
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([tokenHash])
+  @@map("refresh_tokens")
+}
+
+model Game {
+  id        String     @id @default(uuid())
+  roomCode  String     @map("room_code")
+  settings  Json
+  numRounds Int        @map("num_rounds")
+  status    GameStatus
+  startedAt DateTime?  @map("started_at")
+  endedAt   DateTime?  @map("ended_at")
+
+  players GamePlayer[]
+
+  @@index([roomCode])
+  @@index([endedAt]) // weekly leaderboard window (Phase 7)
+  @@map("games")
+}
+
+// Guests appear here with userId = NULL + displayName. Registered players link
+// to a User row.
+model GamePlayer {
+  id           String @id @default(uuid())
+  gameId       String @map("game_id")
+  userId       String? @map("user_id")
+  displayName  String @map("display_name")
+  finalScore   Int    @default(0) @map("final_score")
+  placement    Int    @map("placement")
+  wordsDrawn   Int    @default(0) @map("words_drawn")
+  wordsGuessed Int    @default(0) @map("words_guessed")
+
+  game Game  @relation(fields: [gameId], references: [id], onDelete: Cascade)
+  user User? @relation(fields: [userId], references: [id], onDelete: SetNull)
+
+  @@index([gameId])
+  @@index([userId])
+  @@map("game_players")
+}
+
+// Denormalized aggregate -> profile/leaderboard = one indexed read.
+model PlayerStats {
+  userId              String   @id @map("user_id")
+  gamesPlayed         Int      @default(0) @map("games_played")
+  wins                Int      @default(0)
+  totalPoints         Int      @default(0) @map("total_points")
+  wordsGuessedCorrect Int      @default(0) @map("words_guessed_correct")
+  fastestGuessMs      Int?     @map("fastest_guess_ms")
+  avgPlacement        Float?   @map("avg_placement")
+  updatedAt           DateTime @updatedAt @map("updated_at")
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([totalPoints]) // all-time leaderboard ordering (Phase 7)
+  @@map("player_stats")
+}
+
+// Declarative criteria (jsonb) -> adding achievements needs no logic redeploy.
+model Achievement {
+  id          String @id @default(uuid())
+  key         String @unique
+  name        String
+  description String
+  criteria    Json
+
+  userAchievements UserAchievement[]
+
+  @@map("achievements")
+}
+
+model UserAchievement {
+  userId        String   @map("user_id")
+  achievementId String   @map("achievement_id")
+  unlockedAt    DateTime @default(now()) @map("unlocked_at")
+
+  user        User        @relation(fields: [userId], references: [id], onDelete: Cascade)
+  achievement Achievement @relation(fields: [achievementId], references: [id], onDelete: Cascade)
+
+  @@id([userId, achievementId])
+  @@index([achievementId])
+  @@map("user_achievements")
+}

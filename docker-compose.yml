@@ -1,0 +1,77 @@
+services:
+  postgres:
+    image: postgres:16
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-skribbl}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-skribbl}
+      POSTGRES_DB: ${POSTGRES_DB:-skribbl}
+    ports:
+      # Host 5433 -> container 5432 (host 5432 is often taken by a local Postgres).
+      - '5433:5432'
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U ${POSTGRES_USER:-skribbl} -d ${POSTGRES_DB:-skribbl}']
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  redis:
+    image: redis:7
+    restart: unless-stopped
+    ports:
+      # Host 6380 -> container 6379 (host 6379 is often taken by a local Redis).
+      - '6380:6379'
+    healthcheck:
+      test: ['CMD', 'redis-cli', 'ping']
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  server:
+    build:
+      context: .
+      dockerfile: packages/server/Dockerfile
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    environment:
+      HOST: 0.0.0.0
+      PORT: 3001
+      DATABASE_URL: postgresql://${POSTGRES_USER:-skribbl}:${POSTGRES_PASSWORD:-skribbl}@postgres:5432/${POSTGRES_DB:-skribbl}?schema=public
+      REDIS_URL: redis://redis:6379
+      CLIENT_ORIGIN: http://localhost:5173
+      JWT_SECRET: ${JWT_SECRET:-dev-only-insecure-secret-change-me}
+      STORE: ${STORE:-redis}
+    ports:
+      - '3001:3001'
+    healthcheck:
+      test: ['CMD', 'curl', '-fsS', 'http://localhost:3001/health']
+      interval: 5s
+      timeout: 5s
+      retries: 15
+
+  client:
+    build:
+      context: .
+      dockerfile: packages/client/Dockerfile
+    restart: unless-stopped
+    depends_on:
+      server:
+        condition: service_healthy
+    environment:
+      VITE_SERVER_URL: http://localhost:3001
+    ports:
+      - '5173:5173'
+    healthcheck:
+      test: ['CMD', 'curl', '-fsS', 'http://localhost:5173']
+      interval: 5s
+      timeout: 5s
+      retries: 15
+
+volumes:
+  postgres_data:

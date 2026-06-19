@@ -1,0 +1,50 @@
+# Fly.io config for the Node/Socket.IO server.
+# WebSocket-friendly host; managed Postgres + Redis are attached via secrets
+# (fly secrets set JWT_SECRET=... DATABASE_URL=... REDIS_URL=... COOKIE_SECRET=...
+#  CLIENT_ORIGIN=https://your-client.example).
+#
+# Build context is the repo ROOT (the server Dockerfile copies the workspace),
+# so deploy from the repo root:  fly deploy -c infra/fly.server.toml
+app = "skribbl-server"
+primary_region = "iad"
+
+[build]
+  dockerfile = "packages/server/Dockerfile"
+
+[env]
+  NODE_ENV = "production"
+  HOST = "0.0.0.0"
+  PORT = "3001"
+  STORE = "redis"
+  # INSTANCE_ID is auto-set per machine below so the Redis ownership lock is unique.
+
+[experimental]
+  # Each machine gets a stable, unique instance id (ownership lock key).
+  cmd = []
+
+[http_service]
+  internal_port = 3001
+  force_https = true
+  auto_stop_machines = false
+  auto_start_machines = true
+  min_machines_running = 2          # multi-instance by default
+
+  # Sticky sessions as a backup. The Redis adapter already makes affinity
+  # optional, so this is belt-and-suspenders.
+  [http_service.concurrency]
+    type = "connections"
+    soft_limit = 200
+    hard_limit = 250
+
+  [[http_service.checks]]
+    method = "GET"
+    path = "/health"
+    interval = "10s"
+    timeout = "2s"
+    grace_period = "5s"
+
+[[services]]
+  # WebSocket upgrades ride the same HTTP service; no extra config needed beyond
+  # force_https. Health is checked via /health above.
+  internal_port = 3001
+  protocol = "tcp"

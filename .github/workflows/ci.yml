@@ -1,0 +1,103 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+env:
+  JWT_SECRET: ci-only-test-secret
+  COOKIE_SECRET: ci-only-cookie-secret
+
+jobs:
+  # Build, lint, typecheck, and unit tests.
+  build-and-unit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 9.6.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @skribbl/shared build
+      - run: pnpm --filter @skribbl/server exec prisma generate
+      - run: pnpm lint
+      - run: pnpm -r typecheck
+      - run: pnpm --filter @skribbl/server test
+      - run: pnpm -r build
+
+  # Multi-context Playwright + bot-client stress run.
+  e2e:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: skribbl
+          POSTGRES_PASSWORD: skribbl
+          POSTGRES_DB: skribbl
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U skribbl -d skribbl"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+      redis:
+        image: redis:7
+        ports: ['6379:6379']
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s --health-timeout 3s --health-retries 10
+    env:
+      DATABASE_URL: postgresql://skribbl:skribbl@localhost:5432/skribbl?schema=public
+      REDIS_URL: redis://localhost:6379
+      CLIENT_ORIGIN: http://localhost:5173
+      STORE: redis
+      VITE_SERVER_URL: http://localhost:3001
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 9.6.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @skribbl/shared build
+      - run: pnpm --filter @skribbl/server exec prisma generate
+      - run: pnpm --filter @skribbl/server exec prisma migrate deploy
+
+      - name: Start server
+        run: pnpm --filter @skribbl/server exec tsx src/index.ts &
+      - name: Wait for server
+        run: |
+          for i in $(seq 1 60); do
+            curl -fsS http://localhost:3001/health && break || sleep 1
+          done
+          curl -fsS http://localhost:3001/health
+
+      - name: Build + start client
+        run: |
+          pnpm --filter @skribbl/client build
+          pnpm --filter @skribbl/client exec vite preview --port 5173 --host &
+      - name: Wait for client
+        run: |
+          for i in $(seq 1 60); do
+            curl -fsS http://localhost:5173 >/dev/null && break || sleep 1
+          done
+          curl -fsS http://localhost:5173 >/dev/null
+
+      - name: Install Playwright browsers
+        run: pnpm --filter @skribbl/e2e exec playwright install --with-deps chromium
+
+      - name: Run Playwright multi-context e2e
+        run: pnpm --filter @skribbl/e2e test:e2e
+
+      - name: Run bot-client stress (3–4 players, draw/guess/disconnect)
+        run: SERVER_URL=http://localhost:3001 BOTS=4 ROUNDS=2 pnpm --filter @skribbl/e2e bots
+
+      - name: Abuse checks (spam rate-limit + oversized draw rejected)
+        run: SERVER_URL=http://localhost:3001 pnpm --filter @skribbl/e2e abuse

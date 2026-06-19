@@ -1,0 +1,48 @@
+# Local planning / notes (not part of the published repo)
+SPEC.md
+docs/
+
+# AI / LLM tooling caches, history, and logs
+.claude/
+.cursor/
+.cursorrules
+.cursorignore
+.aider*
+.continue/
+.windsurf/
+.codeium/
+.github/copilot-instructions.md
+CLAUDE.md
+GEMINI.md
+*.prompt
+*.prompt.md
+ai-notes/
+
+# Dependencies
+node_modules/
+.pnpm-store/
+
+# Build output
+dist/
+build/
+*.tsbuildinfo
+
+# Env & secrets
+.env
+.env.*
+!.env.example
+
+# Logs
+*.log
+logs/
+
+# OS / editor
+.DS_Store
+.idea/
+.vscode/*
+!.vscode/extensions.json
+
+# Test / coverage
+coverage/
+playwright-report/
+test-results/
